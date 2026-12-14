@@ -97,19 +97,35 @@ textarea:focus{border-color:var(--primary)}
 <div id="toast"></div>
 
 <script>
-/* ---------- Data (stored only on this phone) ---------- */
+/* ---------- Data (local cache + cloud sync) ---------- */
 var KEY = "daily_habit_tracker_v1";
 function defaults(){
-  return { name:"", goal:5, logs:[], tab:"home", pin:"" };
+  return { name:"", goal:5, logs:[], tab:"home", pin:"", updatedAt:0 };
 }
 var S;
-function load(){
-  try{ S = JSON.parse(localStorage.getItem(KEY)) || defaults(); }
-  catch(e){ S = defaults(); }
-  var d = defaults();
-  for(var k in d){ if(S[k]===undefined) S[k]=d[k]; }
+function normalizeState(raw){
+  var base = defaults();
+  if(!raw || typeof raw !== "object") return base;
+  for(var k in base){
+    if(raw[k] !== undefined) base[k] = raw[k];
+  }
+  if(!Array.isArray(base.logs)) base.logs = [];
+  if(typeof base.goal !== "number" || isNaN(base.goal) || base.goal < 1 || base.goal > 50) base.goal = 5;
+  if(typeof base.updatedAt !== "number") base.updatedAt = 0;
+  return base;
 }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+function load(){
+  try{ S = normalizeState(JSON.parse(localStorage.getItem(KEY))); }
+  catch(e){ S = defaults(); }
+}
+function saveLocal(){
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){}
+}
+function save(){
+  S.updatedAt = Date.now();
+  saveLocal();
+  if(window.cloudSave) window.cloudSave(S);
+}
 
 /* ---------- Helpers ---------- */
 function dayKey(ts){ var d=new Date(ts); return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate(); }
@@ -143,7 +159,7 @@ function home(){
   var today=countOn(Date.now()), wk=weekCount(), pct=Math.min(100,Math.round(wk/S.goal*100));
   var recent=S.logs.slice().sort(function(a,b){return b.t-a.t;}).slice(0,6);
   var list=recent.length? recent.map(function(l){
-    return '<div class="item"><div style="flex:1;padding-right:10px">Habit check-in <span class="pill">🔒 private</span>'+
+    return '<div class="item"><div style="flex:1;padding-right:10px">Habit check-in <span class="pill">☁️ synced</span>'+
       '<br><small>'+fmt(l.t)+'</small>'+(l.note?'<div style="font-size:14px;margin-top:6px">'+esc(l.note)+'</div>':'')+'</div>'+
       '<button class="x" data-del="'+l.id+'">✕</button></div>';
   }).join("") : '<div class="empty">No activity yet. Tap the button above to log your first habit check-in.</div>';
@@ -195,9 +211,9 @@ function profile(){
    '<button class="btn ghost" id="setpin">'+(S.pin?'Change PIN':'Set PIN')+'</button>'+
    (S.pin?'<button class="btn ghost" id="rmpin" style="margin-top:10px">Remove PIN</button>':'')+'</div>'+
    '<h2>Your data</h2><div class="card">'+
-   '<p style="margin:0 0 12px;font-size:14px;color:var(--muted)">Your entries are stored only on this device.</p>'+
+   '<p style="margin:0 0 12px;font-size:14px;color:var(--muted)">Synced with Cloud Firestore and cached on this device.</p>'+
    '<button class="btn danger" id="wipe">Delete all my data</button></div>'+
-   '<p class="note" style="text-align:center">Daily Habit Tracker · v1.0</p>';
+   '<p class="note" style="text-align:center">Daily Habit Tracker · v1.1</p>';
 }
 
 /* ---------- Render + events ---------- */
@@ -241,8 +257,8 @@ function bind(){
     save(); render(); toast("Saved");
   };
   if($("wipe")) $("wipe").onclick=function(){
-    if(confirm("Delete ALL data on this device? This cannot be undone.")){
-      S=defaults(); save(); render(); toast("All data deleted");
+    if(confirm("Delete ALL data on this device and cloud? This cannot be undone.")){
+      S=defaults(); S.updatedAt=Date.now(); save(); render(); toast("All data deleted");
     }
   };
 }
@@ -253,7 +269,7 @@ function openLog(){
   overlay('<h2 style="margin-top:0">New habit check-in</h2>'+
     '<label class="f" style="margin-top:0">Optional note</label>'+
     '<textarea id="nt" maxlength="280" placeholder="Write a short note about your progress..."></textarea>'+
-    '<p class="note">This entry stays private on this device.</p>'+
+    '<p class="note">This entry syncs to your cloud database.</p>'+
     '<button class="btn" id="svlog" style="margin-top:8px">Save</button>'+
     '<button class="btn ghost" id="cl" style="margin-top:10px">Cancel</button>');
   $("cl").onclick=closeOverlay;
@@ -276,6 +292,87 @@ function gate(){
 }
 load(); render(); gate();
 </script>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+import { getFirestore, doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyAD-0MaWs6VyQ_q9pA3stBGGYhDHM4HbxI",
+  authDomain: "masturb-together.firebaseapp.com",
+  projectId: "masturb-together",
+  storageBucket: "masturb-together.firebasestorage.app",
+  messagingSenderId: "194535399638",
+  appId: "1:194535399638:web:3e266da4637bfb4e39e977",
+  measurementId: "G-WZP29QVB29"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+let currentUid = null;
+
+async function writeToCloud(stateObj){
+  if(!currentUid) return;
+  try{
+    const userRef = doc(db, "users", currentUid);
+    await setDoc(userRef, {
+      name: stateObj.name || "",
+      goal: stateObj.goal || 5,
+      logs: Array.isArray(stateObj.logs) ? stateObj.logs : [],
+      tab: stateObj.tab || "home",
+      pin: stateObj.pin || "",
+      updatedAt: stateObj.updatedAt || Date.now()
+    }, { merge: true });
+  }catch(err){
+    console.error("Firestore save failed:", err);
+  }
+}
+
+window.cloudSave = function(stateObj){
+  writeToCloud(stateObj);
+};
+
+onAuthStateChanged(auth, async (user) => {
+  if(!user){
+    try{
+      await signInAnonymously(auth);
+    }catch(err){
+      console.error("Anonymous sign-in failed:", err);
+    }
+    return;
+  }
+
+  currentUid = user.uid;
+
+  try{
+    const userRef = doc(db, "users", currentUid);
+    const snap = await getDoc(userRef);
+
+    if(snap.exists()){
+      const cloudData = normalizeState(snap.data());
+      const localUpdated = S.updatedAt || 0;
+      const cloudUpdated = cloudData.updatedAt || 0;
+
+      if(cloudUpdated > localUpdated || (S.logs.length === 0 && cloudData.logs.length > 0)){
+        S = cloudData;
+        saveLocal();
+        render();
+        gate();
+      }else if(localUpdated > cloudUpdated){
+        await writeToCloud(S);
+      }
+    }else{
+      await writeToCloud(S);
+    }
+  }catch(err){
+    console.error("Firestore load failed:", err);
+  }
+});
+</script>
+
 <script>
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", function () {
