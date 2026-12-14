@@ -1,0 +1,12 @@
+
+{
+  "name": "Together Habits",
+  "short_name": "Together",
+  "description": "A private couple habit tracker",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFF0F6",
+  "theme_color": "#E879A8"
+}
