@@ -9,9 +9,14 @@
   "theme_color": "#E879A8",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='110' fill='%23E879A8'/%3E%3Ctext x='256' y='340' font-size='280' text-anchor='middle' fill='white'%3E%E2%99%A5%3C/text%3E%3C/svg%3E",
+      "src": "./20261215_015031.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./20261215_015043.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]
