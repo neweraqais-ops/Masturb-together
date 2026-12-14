@@ -4,9 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#FFF0F6">
-<meta name="description" content="A simple private habit tracker.">
-<link rel="manifest" href="./manifest.json">
-<link rel="apple-touch-icon" href="./icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Daily Habit Tracker</title>
@@ -86,6 +83,14 @@ nav button.on span{background:var(--soft);padding:2px 12px;border-radius:99px;co
 textarea{width:100%;min-height:96px;padding:14px 16px;border-radius:16px;border:2px solid var(--soft);font-size:16px;
   font-family:inherit;color:var(--text);background:#fff;outline:none;resize:none}
 textarea:focus{border-color:var(--primary)}
+.chat-box{max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.msg{padding:10px 14px;border-radius:16px;font-size:14px;max-width:85%;word-break:break-word}
+.msg.me{align-self:flex-end;background:var(--primary);color:#fff}
+.msg.them{align-self:flex-start;background:var(--soft);color:var(--text)}
+.msg small{display:block;font-size:10px;opacity:.75;margin-top:4px}
+.chat-row{display:flex;gap:8px;align-items:center}
+.chat-row input{flex:1;padding:11px 14px;font-size:14px}
+.chat-row .btn{width:auto;padding:11px 16px;font-size:14px}
 </style>
 </head>
 <body>
@@ -97,12 +102,25 @@ textarea:focus{border-color:var(--primary)}
 <div id="toast"></div>
 
 <script>
-/* ---------- Data (local cache + cloud sync) ---------- */
-var KEY = "daily_habit_tracker_v1";
+/* ---------- Data (local cache + Firestore sync) ---------- */
+var KEY = "daily_habit_tracker_couple_v1";
 function defaults(){
-  return { name:"", goal:5, logs:[], tab:"home", pin:"", updatedAt:0 };
+  return {
+    name:"", goal:5, logs:[], tab:"home",
+    share:{ total:true, streak:true, weekly:false },
+    code:genCode(), partner:null, pairId:null,
+    adult:false, pin:"", updatedAt:0
+  };
+}
+function genCode(){
+  var c="ABCDEFGHJKLMNPQRSTUVWXYZ23456789", s="";
+  for(var i=0;i<6;i++) s+=c[Math.floor(Math.random()*c.length)];
+  return s;
 }
 var S;
+var PartnerData = null;
+var ChatMessages = [];
+
 function normalizeState(raw){
   var base = defaults();
   if(!raw || typeof raw !== "object") return base;
@@ -110,7 +128,9 @@ function normalizeState(raw){
     if(raw[k] !== undefined) base[k] = raw[k];
   }
   if(!Array.isArray(base.logs)) base.logs = [];
+  if(!base.share || typeof base.share !== "object") base.share = { total:true, streak:true, weekly:false };
   if(typeof base.goal !== "number" || isNaN(base.goal) || base.goal < 1 || base.goal > 50) base.goal = 5;
+  if(typeof base.code !== "string" || base.code.length !== 6) base.code = genCode();
   if(typeof base.updatedAt !== "number") base.updatedAt = 0;
   return base;
 }
@@ -159,13 +179,13 @@ function home(){
   var today=countOn(Date.now()), wk=weekCount(), pct=Math.min(100,Math.round(wk/S.goal*100));
   var recent=S.logs.slice().sort(function(a,b){return b.t-a.t;}).slice(0,6);
   var list=recent.length? recent.map(function(l){
-    return '<div class="item"><div style="flex:1;padding-right:10px">Habit check-in <span class="pill">☁️ synced</span>'+
+    return '<div class="item"><div style="flex:1;padding-right:10px">Check-in '+(l.shared?'<span class="pill">💞 shared</span>':'<span class="pill">🔒 private</span>')+
       '<br><small>'+fmt(l.t)+'</small>'+(l.note?'<div style="font-size:14px;margin-top:6px">'+esc(l.note)+'</div>':'')+'</div>'+
       '<button class="x" data-del="'+l.id+'">✕</button></div>';
-  }).join("") : '<div class="empty">No activity yet. Tap the button above to log your first habit check-in.</div>';
-  return '<h1>Hi'+(S.name?', '+esc(S.name):'')+' 💗</h1><p class="sub">A private space to build consistent habits.</p>'+
-   '<div class="card hero"><div class="big">'+today+'</div><div class="lbl">habit check-ins today</div>'+
-   '<button class="btn light" id="log">+ Log habit</button></div>'+
+  }).join("") : '<div class="empty">No activity yet. Tap the button above to log your first check-in.</div>';
+  return '<h1>Hi'+(S.name?', '+esc(S.name):'')+' 💗</h1><p class="sub">Your private space. Only you see this.</p>'+
+   '<div class="card hero"><div class="big">'+today+'</div><div class="lbl">check-ins today</div>'+
+   '<button class="btn light" id="log">+ Log check-in</button></div>'+
    '<div class="row"><div class="card"><div class="stat">'+streak()+'</div><div class="stat-l">day streak</div></div>'+
    '<div class="card"><div class="stat">'+wk+'/'+S.goal+'</div><div class="stat-l">weekly goal</div></div></div>'+
    '<div class="card" style="margin-top:14px"><b>Weekly progress</b><span style="float:right;color:var(--muted)">'+pct+'%</span>'+
@@ -197,15 +217,77 @@ function badge(t,ok){
   return '<div class="item"><span>'+(ok?'🏆 ':'🔒 ')+t+'</span><span class="pill">'+(ok?'Unlocked':'Locked')+'</span></div>';
 }
 
+function couple(){
+  var isConn = !!(S.partner && S.pairId);
+  var partnerName = (PartnerData && PartnerData.name) ? PartnerData.name : "Partner";
+  var sh = isConn && PartnerData && PartnerData.share ? PartnerData.share : S.share;
+  var partnerLogs = isConn && PartnerData && Array.isArray(PartnerData.logs) ? PartnerData.logs : [];
+  var preview = [];
+
+  if(isConn){
+    if(sh.total) preview.push(partnerName+" total check-ins: "+partnerLogs.length);
+    if(sh.streak) preview.push(partnerName+" streak: active");
+    if(sh.weekly) preview.push(partnerName+" weekly goal: "+(PartnerData.goal||5));
+  }else{
+    if(S.share.total) preview.push("Total check-ins: "+S.logs.length);
+    if(S.share.streak) preview.push("Current streak: "+streak()+" days");
+    if(S.share.weekly) preview.push("Weekly progress: "+weekCount()+"/"+S.goal);
+  }
+
+  var sharedNotes = isConn
+    ? partnerLogs.filter(function(l){return l.shared && l.note;}).sort(function(a,b){return b.t-a.t;})
+    : S.logs.filter(function(l){return l.shared && l.note;}).sort(function(a,b){return b.t-a.t;});
+
+  var chatHtml = !isConn
+    ? '<span class="pill">Connect first</span><p style="margin:12px 0 0;font-size:14px;color:var(--muted)">Connect with your partner using their 6-character code to start chatting.</p>'
+    : '<div class="chat-box" id="chatBox">' +
+      (ChatMessages.length
+        ? ChatMessages.map(function(m){
+            var mine = m.senderUid === window.currentUid;
+            return '<div class="msg '+(mine?'me':'them')+'">'+esc(m.text)+'<small>'+(mine?'You':esc(partnerName))+' · '+fmt(m.t)+'</small></div>';
+          }).join("")
+        : '<div class="empty">No messages yet. Say hi to '+esc(partnerName)+'!</div>') +
+      '</div>' +
+      '<div class="chat-row"><input type="text" id="chatInput" maxlength="300" placeholder="Write a message..."><button class="btn" id="sendChat">Send</button></div>';
+
+  return '<h1>Couple</h1><p class="sub">Connect with your partner online.</p>'+
+   '<div class="card"><span class="pill">'+(isConn?'Connected with '+esc(partnerName):'Not connected')+'</span>'+
+   '<p style="margin:12px 0 0;font-size:14px;color:var(--muted)">'+(isConn?'Your space is linked via Firestore.':'Share your invite code with your partner, or enter theirs.')+'</p>'+
+   (isConn?'<button class="btn ghost" id="disconnect" style="margin-top:12px">Disconnect partner</button>':'')+'</div>'+
+   '<div class="card"><b>Your invite code</b><div class="code">'+S.code+'</div>'+
+   '<button class="btn ghost" id="copy">Copy code</button></div>'+
+   '<div class="card"><b>Enter partner\'s code</b><label class="f">6-character code</label>'+
+   '<input type="text" id="pc" maxlength="6" placeholder="ABC123" style="text-transform:uppercase;letter-spacing:4px">'+
+   '<button class="btn" id="conn" style="margin-top:12px">Connect now</button></div>'+
+   '<h2>'+(isConn?'Shared by '+esc(partnerName):'What your partner would see')+'</h2><div class="card">'+
+   (preview.length? preview.map(function(p){return '<div class="item">'+esc(p)+'</div>';}).join("") :
+    '<div class="empty">Nothing is shared. Change this in the Profile tab.</div>')+
+   '<p class="note">Only items switched on in Privacy settings are shown.</p></div>'+
+   '<h2>Shared notes</h2><div class="card">'+
+   (sharedNotes.length? sharedNotes.map(function(l){
+      return '<div class="item"><div><small>'+fmt(l.t)+'</small><div style="margin-top:4px">'+esc(l.note)+'</div></div></div>';
+    }).join("") : '<div class="empty">No shared notes yet.</div>')+'</div>'+
+   '<h2>Chat</h2><div class="card">'+chatHtml+'</div>';
+}
+
+function tg(id,t,s,on){
+  return '<div class="sw"><div><p>'+t+'</p><small>'+s+'</small></div>'+
+    '<label class="tg"><input type="checkbox" data-sh="'+id+'"'+(on?' checked':'')+'><i></i></label></div>';
+}
 function profile(){
   var ini=(S.name||"?").charAt(0).toUpperCase();
   return '<div style="text-align:center;margin-bottom:18px"><div class="avatar">'+esc(ini)+'</div>'+
    '<h1 style="margin:0">'+(esc(S.name)||"Your profile")+'</h1></div>'+
    '<div class="card"><label class="f" style="margin-top:0">Display name</label>'+
    '<input type="text" id="nm" maxlength="20" value="'+esc(S.name)+'" placeholder="Your name">'+
-   '<label class="f">Weekly goal (habit check-ins)</label>'+
+   '<label class="f">Weekly goal (check-ins)</label>'+
    '<input type="number" id="gl" min="1" max="50" value="'+S.goal+'">'+
    '<button class="btn" id="sv" style="margin-top:14px">Save changes</button></div>'+
+   '<h2>Privacy settings</h2><div class="card">'+
+   tg("total","Share total count","Partner sees your all-time total",S.share.total)+
+   tg("streak","Share streak","Partner sees your day streak",S.share.streak)+
+   tg("weekly","Share weekly progress","Partner sees goal progress",S.share.weekly)+
+   '<p class="note">Notes are private unless you switch on sharing for that specific check-in.</p></div>'+
    '<h2>App lock</h2><div class="card">'+
    '<p style="margin:0 0 12px;font-size:14px;color:var(--muted)">'+(S.pin?'PIN lock is on.':'Protect this app with a 4-digit PIN.')+'</p>'+
    '<button class="btn ghost" id="setpin">'+(S.pin?'Change PIN':'Set PIN')+'</button>'+
@@ -213,20 +295,21 @@ function profile(){
    '<h2>Your data</h2><div class="card">'+
    '<p style="margin:0 0 12px;font-size:14px;color:var(--muted)">Synced with Cloud Firestore and cached on this device.</p>'+
    '<button class="btn danger" id="wipe">Delete all my data</button></div>'+
-   '<p class="note" style="text-align:center">Daily Habit Tracker · v1.1</p>';
+   '<p class="note" style="text-align:center">Daily Habit Tracker · v1.2</p>';
 }
 
 /* ---------- Render + events ---------- */
 var ICONS={
   home:'<path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
+  couple:'<path d="M12 21s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/>',
   stats:'<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
   profile:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'
 };
-var TABS=[["home","Home"],["stats","Statistics"],["profile","Profile"]];
+var TABS=[["home","Home"],["couple","Couple"],["stats","Statistics"],["profile","Profile"]];
 function render(){
   var v=document.getElementById("view");
-  if (!["home","stats","profile"].includes(S.tab)) S.tab="home";
-  v.innerHTML = {home:home,stats:stats,profile:profile}[S.tab]();
+  if(!{home:home,couple:couple,stats:stats,profile:profile}[S.tab]) S.tab="home";
+  v.innerHTML = {home:home,couple:couple,stats:stats,profile:profile}[S.tab]();
   document.getElementById("nav").innerHTML = TABS.map(function(t){
     return '<button data-tab="'+t[0]+'" class="'+(S.tab===t[0]?'on':'')+'"><svg viewBox="0 0 24 24">'+ICONS[t[0]]+'</svg><span>'+t[1]+'</span></button>';
   }).join("");
@@ -243,6 +326,9 @@ function bind(){
       S.logs=S.logs.filter(function(l){return String(l.id)!==id;}); save(); render(); toast("Entry removed");
     };
   });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-sh]"),function(c){
+    c.onchange=function(){ S.share[c.getAttribute("data-sh")]=c.checked; save(); toast("Privacy updated"); };
+  });
   if($("log")) $("log").onclick=openLog;
   if($("setpin")) $("setpin").onclick=function(){
     var p=prompt("Enter a new 4-digit PIN");
@@ -251,6 +337,28 @@ function bind(){
     S.pin=p; save(); render(); toast("PIN saved");
   };
   if($("rmpin")) $("rmpin").onclick=function(){ S.pin=""; save(); render(); toast("PIN removed"); };
+  if($("copy")) $("copy").onclick=function(){
+    if(navigator.clipboard){ navigator.clipboard.writeText(S.code).then(function(){toast("Code copied");},function(){toast("Long-press the code to copy");}); }
+    else toast("Long-press the code to copy");
+  };
+  if($("conn")) $("conn").onclick=function(){
+    var v=$("pc").value.trim().toUpperCase();
+    if(v.length!==6) return toast("Enter the 6-character code");
+    if(v===S.code) return toast("That is your own code");
+    if(window.connectPartnerCode) window.connectPartnerCode(v);
+  };
+  if($("disconnect")) $("disconnect").onclick=function(){
+    S.partner=null; S.pairId=null; PartnerData=null; ChatMessages=[];
+    save(); render(); toast("Disconnected");
+  };
+  if($("sendChat")) $("sendChat").onclick=function(){
+    var inp=$("chatInput");
+    if(!inp) return;
+    var txt=inp.value.trim();
+    if(!txt) return;
+    inp.value="";
+    if(window.sendChatMessage) window.sendChatMessage(txt);
+  };
   if($("sv")) $("sv").onclick=function(){
     S.name=$("nm").value.trim();
     var g=parseInt($("gl").value,10); S.goal=(g>0&&g<=50)?g:5;
@@ -266,21 +374,30 @@ function overlay(html){ var m=$("modal"); m.innerHTML='<div class="sheet">'+html
 function closeOverlay(){ var m=$("modal"); m.className=""; m.innerHTML=""; }
 
 function openLog(){
-  overlay('<h2 style="margin-top:0">New habit check-in</h2>'+
-    '<label class="f" style="margin-top:0">Optional note</label>'+
-    '<textarea id="nt" maxlength="280" placeholder="Write a short note about your progress..."></textarea>'+
-    '<p class="note">This entry syncs to your cloud database.</p>'+
+  overlay('<h2 style="margin-top:0">New check-in</h2>'+
+    '<label class="f" style="margin-top:0">What was on your mind? (optional)</label>'+
+    '<textarea id="nt" maxlength="280" placeholder="Write a short note..."></textarea>'+
+    '<div class="sw"><div><p>Share with partner</p><small>Off = only you can see it</small></div>'+
+    '<label class="tg"><input type="checkbox" id="shr"><i></i></label></div>'+
     '<button class="btn" id="svlog" style="margin-top:8px">Save</button>'+
     '<button class="btn ghost" id="cl" style="margin-top:10px">Cancel</button>');
   $("cl").onclick=closeOverlay;
   $("svlog").onclick=function(){
     var note=$("nt").value.trim();
-    S.logs.push({id:Date.now(),t:Date.now(),note:note});
-    save(); closeOverlay(); render(); toast("Habit saved");
+    S.logs.push({id:Date.now(),t:Date.now(),note:note,shared:!!(note&&$("shr").checked)});
+    save(); closeOverlay(); render(); toast("Logged 💗");
   };
 }
 
 function gate(){
+  if(!S.adult){
+    overlay('<h1>18+ only</h1><p class="sub">This app contains adult-oriented, private content for couples. Please confirm you are at least 18 years old.</p>'+
+      '<button class="btn" id="ok18">I am 18 or older</button>'+
+      '<button class="btn ghost" id="no18" style="margin-top:10px">Leave</button>');
+    $("ok18").onclick=function(){ S.adult=true; save(); closeOverlay(); gate(); };
+    $("no18").onclick=function(){ location.href="https://www.google.com"; };
+    return;
+  }
   if(S.pin){
     overlay('<h1>Enter PIN</h1><p class="sub">This app is locked.</p>'+
       '<input type="number" id="pi" inputmode="numeric" placeholder="4-digit PIN" style="text-align:center;font-size:22px;letter-spacing:8px">'+
@@ -296,7 +413,10 @@ load(); render(); gate();
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
 import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+import {
+  getFirestore, doc, getDoc, setDoc, collection, addDoc,
+  onSnapshot, query, orderBy, limit
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAD-0MaWs6VyQ_q9pA3stBGGYhDHM4HbxI",
@@ -312,20 +432,39 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
-let currentUid = null;
+let unsubPartner = null;
+let unsubChat = null;
+
+async function syncInvite(uid, stateObj){
+  if(!uid || !stateObj.code) return;
+  try{
+    await setDoc(doc(db, "invites", stateObj.code), {
+      uid: uid,
+      name: stateObj.name || "",
+      updatedAt: Date.now()
+    }, { merge: true });
+  }catch(e){
+    console.error("Invite sync failed:", e);
+  }
+}
 
 async function writeToCloud(stateObj){
-  if(!currentUid) return;
+  const uid = window.currentUid;
+  if(!uid) return;
   try{
-    const userRef = doc(db, "users", currentUid);
-    await setDoc(userRef, {
+    await setDoc(doc(db, "users", uid), {
       name: stateObj.name || "",
       goal: stateObj.goal || 5,
       logs: Array.isArray(stateObj.logs) ? stateObj.logs : [],
       tab: stateObj.tab || "home",
+      share: stateObj.share || { total:true, streak:true, weekly:false },
+      code: stateObj.code || "",
+      partner: stateObj.partner || null,
+      pairId: stateObj.pairId || null,
       pin: stateObj.pin || "",
       updatedAt: stateObj.updatedAt || Date.now()
     }, { merge: true });
+    await syncInvite(uid, stateObj);
   }catch(err){
     console.error("Firestore save failed:", err);
   }
@@ -335,40 +474,110 @@ window.cloudSave = function(stateObj){
   writeToCloud(stateObj);
 };
 
+function listenPartnerAndChat(partnerUid, pairId){
+  if(unsubPartner){ unsubPartner(); unsubPartner = null; }
+  if(unsubChat){ unsubChat(); unsubChat = null; }
+
+  if(partnerUid){
+    unsubPartner = onSnapshot(doc(db, "users", partnerUid), (snap) => {
+      if(snap.exists()){
+        PartnerData = snap.data();
+        if(S.tab === "couple") render();
+      }
+    });
+  }
+
+  if(pairId){
+    const q = query(collection(db, "pairs", pairId, "messages"), orderBy("t", "asc"), limit(50));
+    unsubChat = onSnapshot(q, (snap) => {
+      ChatMessages = snap.docs.map(d => d.data());
+      if(S.tab === "couple") render();
+      const box = document.getElementById("chatBox");
+      if(box) box.scrollTop = box.scrollHeight;
+    });
+  }
+}
+
+window.connectPartnerCode = async function(targetCode){
+  const uid = window.currentUid;
+  if(!uid) return toast("Still connecting to Firebase...");
+  try{
+    const invSnap = await getDoc(doc(db, "invites", targetCode));
+    if(!invSnap.exists()){
+      return toast("Invite code not found");
+    }
+    const invData = invSnap.data();
+    const partnerUid = invData.uid;
+    if(!partnerUid || partnerUid === uid){
+      return toast("Invalid partner code");
+    }
+
+    const pairId = [uid, partnerUid].sort().join("_");
+    await setDoc(doc(db, "pairs", pairId), {
+      members: [uid, partnerUid],
+      updatedAt: Date.now()
+    }, { merge: true });
+
+    S.partner = partnerUid;
+    S.pairId = pairId;
+    save();
+    listenPartnerAndChat(partnerUid, pairId);
+    render();
+    toast("Connected with partner!");
+  }catch(e){
+    console.error(e);
+    toast("Failed to connect");
+  }
+};
+
+window.sendChatMessage = async function(text){
+  const uid = window.currentUid;
+  if(!uid || !S.pairId) return;
+  try{
+    await addDoc(collection(db, "pairs", S.pairId, "messages"), {
+      senderUid: uid,
+      text: text,
+      t: Date.now()
+    });
+  }catch(e){
+    console.error("Chat send failed:", e);
+    toast("Message failed to send");
+  }
+};
+
 onAuthStateChanged(auth, async (user) => {
   if(!user){
-    try{
-      await signInAnonymously(auth);
-    }catch(err){
-      console.error("Anonymous sign-in failed:", err);
-    }
+    try{ await signInAnonymously(auth); }
+    catch(err){ console.error("Auth failed:", err); }
     return;
   }
 
-  currentUid = user.uid;
+  window.currentUid = user.uid;
 
   try{
-    const userRef = doc(db, "users", currentUid);
-    const snap = await getDoc(userRef);
-
+    const snap = await getDoc(doc(db, "users", user.uid));
     if(snap.exists()){
       const cloudData = normalizeState(snap.data());
       const localUpdated = S.updatedAt || 0;
       const cloudUpdated = cloudData.updatedAt || 0;
-
       if(cloudUpdated > localUpdated || (S.logs.length === 0 && cloudData.logs.length > 0)){
         S = cloudData;
         saveLocal();
         render();
         gate();
-      }else if(localUpdated > cloudUpdated){
+      }else{
         await writeToCloud(S);
       }
     }else{
       await writeToCloud(S);
     }
+
+    await syncInvite(user.uid, S);
+    if(S.partner && S.pairId){
+      listenPartnerAndChat(S.partner, S.pairId);
+    }
   }catch(err){
-    console.error("Firestore load failed:", err);
+    console.error("Firestore init failed:", err);
   }
 });
 </script>
