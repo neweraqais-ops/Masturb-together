@@ -1,6 +1,7 @@
 {
-  "name": "Masturb Together",
-  "short_name": "Together",
+  "name": "Daily Habit Tracker",
+  "short_name": "Habit Tracker",
+  "description": "Private habit tracker with partner sync and real-time chat.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
